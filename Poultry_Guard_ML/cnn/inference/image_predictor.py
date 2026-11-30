@@ -185,6 +185,37 @@ def predict_image(
         - probabilities: Map of class names to probabilities summing to 1.0
         - model: 'ResNet18'
     """
+    # If independent CNN microservice is configured, forward request without loading PyTorch weights
+    import os
+    cnn_url = os.getenv("CNN_INFERENCE_URL", "").strip()
+    if cnn_url:
+        try:
+            from services.cnn_client import predict_image_remotely
+            img_bytes = None
+            if isinstance(image_input, bytes):
+                img_bytes = image_input
+            elif hasattr(image_input, "read"):
+                try:
+                    image_input.seek(0)
+                except Exception:
+                    pass
+                img_bytes = image_input.read()
+            elif isinstance(image_input, (str, Path)):
+                with open(image_input, "rb") as f:
+                    img_bytes = f.read()
+            elif isinstance(image_input, Image.Image):
+                import io
+                buf = io.BytesIO()
+                image_input.save(buf, format="JPEG")
+                img_bytes = buf.getvalue()
+
+            if img_bytes:
+                ok, res = predict_image_remotely(img_bytes)
+                if ok and isinstance(res, dict):
+                    return round_floats(res, precision=6)
+        except Exception:
+            pass
+
     import torch
 
     image = _load_and_validate_image(image_input)

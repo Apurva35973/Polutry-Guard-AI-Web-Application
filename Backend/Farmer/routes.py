@@ -517,48 +517,55 @@ def upload_poultry_image_endpoint():
     img_db = executeQuery(insert_img_query, (fid, device_id, storage_path, image.filename, file_size, mime_type, source))
     image_id = img_db.get("lastrowid") if isinstance(img_db, dict) else None
 
-    # 3. Run verified 3-class ResNet-18 CNN model
+    # 3. Run verified 3-class ResNet-18 CNN model via independent microservice
     prediction_result = None
     pred_id = None
     predicted_class = None
     confidence = None
 
     try:
-        from Poultry_Guard_ML.cnn.inference.image_predictor import predict_image
-        prediction_result = predict_image(image_bytes)
-        predicted_class = prediction_result["predicted_class"]
-        confidence = float(prediction_result["confidence"])
-        risk = "Low" if predicted_class == "Healthy" else ("High" if confidence >= .75 else "Medium")
+        from services.cnn_client import predict_image_remotely
+        call_ok, call_res = predict_image_remotely(image_bytes, image.filename)
+        if call_ok and isinstance(call_res, dict):
+            prediction_result = call_res
+            predicted_class = prediction_result.get("predicted_class") or prediction_result.get("predicted_disease")
+            confidence = float(prediction_result.get("confidence", 0.0))
+            risk = "Low" if predicted_class == "Healthy" else ("High" if confidence >= .75 else "Medium")
 
-        # Save to Disease_Predictions and Disease_Prediction_Details for compatibility
-        pred_res = executeQuery(
-            """INSERT INTO Disease_Predictions (farmer_id, disease_name, risk_level, confidence_score, model_used)
-               VALUES (%s,%s,%s,%s,%s)""",
-            (fid, predicted_class, risk, round(confidence * 100, 2), prediction_result["model"])
-        )
-        pred_id = pred_res.get("lastrowid") if isinstance(pred_res, dict) else None
-
-        if pred_id:
-            executeQuery(
-                """INSERT INTO Disease_Prediction_Details (prediction_id, farmer_id, predicted_class, confidence, probabilities, image_name)
-                   VALUES (%s,%s,%s,%s,%s,%s)""",
-                (pred_id, fid, predicted_class, confidence, json_value(prediction_result.get("probabilities")), image.filename)
+            # Save to Disease_Predictions and Disease_Prediction_Details for compatibility
+            pred_res = executeQuery(
+                """INSERT INTO Disease_Predictions (farmer_id, disease_name, risk_level, confidence_score, model_used)
+                   VALUES (%s,%s,%s,%s,%s)""",
+                (fid, predicted_class, risk, round(confidence * 100, 2), prediction_result.get("model", "ResNet18"))
             )
+            pred_id = pred_res.get("lastrowid") if isinstance(pred_res, dict) else None
 
-        # Update poultry_images status to completed
-        if image_id:
-            executeQuery(
-                """UPDATE poultry_images
-                   SET processing_status = 'completed', prediction_id = %s, predicted_class = %s, confidence = %s
-                   WHERE image_id = %s""",
-                (pred_id, predicted_class, round(confidence * 100, 2), image_id)
-            )
+            if pred_id:
+                executeQuery(
+                    """INSERT INTO Disease_Prediction_Details (prediction_id, farmer_id, predicted_class, confidence, probabilities, image_name)
+                       VALUES (%s,%s,%s,%s,%s,%s)""",
+                    (pred_id, fid, predicted_class, confidence, json_value(prediction_result.get("probabilities")), image.filename)
+                )
 
-        if predicted_class != "Healthy":
-            severity = "HIGH" if confidence >= .75 else "MEDIUM"
-            create_alert(fid, "DISEASE RISK", severity, "AI-based screening requires attention",
-                         f"Potential {predicted_class} indication ({confidence * 100:.1f}% confidence). This is not a veterinary diagnosis; consult a veterinarian.",
-                         f"screening:{predicted_class}", 120)
+            # Update poultry_images status to completed
+            if image_id:
+                executeQuery(
+                    """UPDATE poultry_images
+                       SET processing_status = 'completed', prediction_id = %s, predicted_class = %s, confidence = %s
+                       WHERE image_id = %s""",
+                    (pred_id, predicted_class, round(confidence * 100, 2), image_id)
+                )
+
+            if predicted_class != "Healthy":
+                severity = "HIGH" if confidence >= .75 else "MEDIUM"
+                create_alert(fid, "DISEASE RISK", severity, "AI-based screening requires attention",
+                             f"Potential {predicted_class} indication ({confidence * 100:.1f}% confidence). This is not a veterinary diagnosis; consult a veterinarian.",
+                             f"screening:{predicted_class}", 120)
+        else:
+            err_msg = str(call_res) if call_res else "CNN inference returned invalid result"
+            if image_id:
+                executeQuery("UPDATE poultry_images SET processing_status = 'failed', error_message = %s WHERE image_id = %s", (err_msg[:250], image_id))
+            prediction_result = {"error": f"Inference processing failed: {err_msg}"}
 
     except Exception as exc:
         if image_id:
