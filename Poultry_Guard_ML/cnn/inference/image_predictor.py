@@ -92,7 +92,10 @@ def load_image_model() -> Tuple[Any, Dict[int, str], Any]:
         device = torch.device("cpu")
         model = get_resnet18_model(num_classes=num_classes, pretrained=False)
 
-        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        try:
+            checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False, mmap=True)
+        except Exception:
+            checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
 
         if isinstance(checkpoint, dict):
             state_dict = checkpoint.get("state_dict", checkpoint.get("model_state_dict", checkpoint))

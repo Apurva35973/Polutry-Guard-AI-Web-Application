@@ -200,7 +200,7 @@ def dashboard():
         (SELECT COUNT(*) FROM Outbreak_Alerts
             WHERE status='Active') active_outbreaks,
         (SELECT COUNT(*) FROM Alerts
-            WHERE acknowledged=0) active_alerts
+            WHERE acknowledged=FALSE) active_alerts
     """
 
     result = executeQuery(query, None)

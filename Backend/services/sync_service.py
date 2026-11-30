@@ -436,7 +436,7 @@ def sync_record_to_supabase(table_name, record_id, operation, payload=None):
 
 def enqueue_sync(table_name, record_id, operation, payload=None, cur=None):
     """
-    Inserts an outbox record into MySQL's sync_queue.
+    Inserts an outbox record into sync_queue.
     If cur is provided, writes within the active transaction so the change and sync entry commit together.
     Returns the idempotency_key.
     """
@@ -446,59 +446,66 @@ def enqueue_sync(table_name, record_id, operation, payload=None, cur=None):
     query = """
         INSERT INTO sync_queue (table_name, record_id, operation, payload, status, idempotency_key)
         VALUES (%s, %s, %s, %s, 'pending', %s)
-        ON DUPLICATE KEY UPDATE
-            payload = VALUES(payload),
+        ON CONFLICT (idempotency_key) DO UPDATE SET
+            payload = EXCLUDED.payload,
             status = 'pending',
             next_retry_at = NULL,
             error_message = NULL
     """
     params = (table_name, str(record_id), operation, json_payload, idem_key)
 
-    if cur:
-        cur.execute(query, params)
-    else:
-        executeQuery(query, params)
+    try:
+        if cur:
+            cur.execute(query, params)
+        else:
+            executeQuery(query, params)
+    except Exception as exc:
+        print(f"[WARN] Failed to enqueue sync outbox record ({table_name} #{record_id}): {exc}")
 
     return idem_key
 
 def sync_and_outbox(table_name, record_id, operation, payload=None, cur=None):
     """
-    Enqueues the operation to MySQL sync_queue, then attempts immediate sync to Supabase.
+    Enqueues the operation to sync_queue, then attempts immediate sync to Supabase.
     If immediate sync succeeds, marks queue completed.
     If immediate sync fails or is unavailable, records error and schedules retry via exponential backoff.
-    Never raises an error to the caller, ensuring MySQL application changes always succeed.
+    Never raises an error to the caller, ensuring application changes always succeed.
     """
-    idem_key = enqueue_sync(table_name, record_id, operation, payload, cur=cur)
+    try:
+        idem_key = enqueue_sync(table_name, record_id, operation, payload, cur=cur)
 
-    # If cur is active, we cannot do immediate network sync yet because transaction is uncommitted.
-    # The background worker will pick it up after commit.
-    if cur is not None:
-        return {"queued": True, "idempotency_key": idem_key, "synced": False}
+        # If cur is active, we cannot do immediate network sync yet because transaction is uncommitted.
+        # The background worker will pick it up after commit.
+        if cur is not None:
+            return {"queued": True, "idempotency_key": idem_key, "synced": False}
 
-    # Otherwise transaction is already committed, attempt immediate sync
-    ok, res_or_err = sync_record_to_supabase(table_name, record_id, operation, payload)
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        # Otherwise transaction is already committed, attempt immediate sync
+        ok, res_or_err = sync_record_to_supabase(table_name, record_id, operation, payload)
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
-    if ok:
-        try:
-            executeQuery(
-                "UPDATE sync_queue SET status='completed', last_attempt_at=%s, error_message=NULL WHERE idempotency_key=%s",
-                (now_str, idem_key)
-            )
-        except Exception:
-            pass
-        return {"queued": True, "idempotency_key": idem_key, "synced": True}
-    else:
-        # Schedule first retry in 15 seconds
-        retry_time = datetime.fromtimestamp(time.time() + 15).strftime("%Y-%m-%d %H:%M:%S")
-        try:
-            executeQuery(
-                "UPDATE sync_queue SET status='pending', attempts=1, last_attempt_at=%s, next_retry_at=%s, error_message=%s WHERE idempotency_key=%s",
-                (now_str, retry_time, str(res_or_err)[:500], idem_key)
-            )
-        except Exception:
-            pass
-        return {"queued": True, "idempotency_key": idem_key, "synced": False, "error": res_or_err}
+        if ok:
+            try:
+                executeQuery(
+                    "UPDATE sync_queue SET status='completed', last_attempt_at=%s, error_message=NULL WHERE idempotency_key=%s",
+                    (now_str, idem_key)
+                )
+            except Exception:
+                pass
+            return {"queued": True, "idempotency_key": idem_key, "synced": True}
+        else:
+            # Schedule first retry in 15 seconds
+            retry_time = datetime.fromtimestamp(time.time() + 15).strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                executeQuery(
+                    "UPDATE sync_queue SET status='pending', attempts=1, last_attempt_at=%s, next_retry_at=%s, error_message=%s WHERE idempotency_key=%s",
+                    (now_str, retry_time, str(res_or_err)[:500], idem_key)
+                )
+            except Exception:
+                pass
+            return {"queued": True, "idempotency_key": idem_key, "synced": False, "error": res_or_err}
+    except Exception as exc:
+        print(f"[WARN] sync_and_outbox encountered an error ({table_name} #{record_id}): {exc}")
+        return {"queued": False, "synced": False, "error": str(exc)}
 
 def process_pending_sync_queue(batch_size=20, max_attempts=5):
     """

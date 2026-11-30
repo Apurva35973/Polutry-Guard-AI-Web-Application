@@ -105,6 +105,7 @@ def getConnection():
         conn.autocommit = False
         with conn.cursor() as _cur:
             _cur.execute("SELECT 1")
+        conn.rollback()
         return conn
     except psycopg2.OperationalError as exc:
         if fallback_dsn and fallback_dsn != primary_dsn:
@@ -113,6 +114,7 @@ def getConnection():
                 conn.autocommit = False
                 with conn.cursor() as _cur:
                     _cur.execute("SELECT 1")
+                conn.rollback()
                 return conn
             except Exception:
                 pass
@@ -183,7 +185,6 @@ from contextlib import contextmanager
 @contextmanager
 def get_transaction_cursor():
     conn = getConnection()
-    conn.autocommit = False
     cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
     try:
         yield cur, conn

@@ -216,7 +216,7 @@ class TestSupabaseAuthAndSync(unittest.TestCase):
         farmers = executeQuery("SELECT * FROM Farmers WHERE email=%s", ("rollback@test.com",))
         self.assertEqual(len(farmers), 0, "Farmer record was not rolled back!")
 
-        sync_rows = executeQuery("SELECT * FROM sync_queue WHERE table_name='Farmers' AND record_id=%s", (fid,))
+        sync_rows = executeQuery("SELECT * FROM sync_queue WHERE table_name='Farmers' AND record_id=%s", (str(fid),))
         self.assertEqual(len(sync_rows), 0, "Sync queue record was not rolled back!")
 
 if __name__ == "__main__":
