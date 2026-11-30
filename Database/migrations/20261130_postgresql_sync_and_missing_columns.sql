@@ -42,3 +42,8 @@ CREATE TABLE IF NOT EXISTS sync_queue (
 
 CREATE INDEX IF NOT EXISTS idx_sync_queue_status_retry ON sync_queue (status, next_retry_at);
 CREATE INDEX IF NOT EXISTS idx_sync_queue_table_record ON sync_queue (table_name, record_id);
+
+-- 5. vet_consultations: update status check constraint to include Active, In Progress, Resolved
+ALTER TABLE vet_consultations DROP CONSTRAINT IF EXISTS vet_consultations_status_check;
+ALTER TABLE vet_consultations ADD CONSTRAINT vet_consultations_status_check 
+    CHECK (status IN ('Pending', 'Active', 'In Progress', 'Completed', 'Resolved', 'Cancelled'));
