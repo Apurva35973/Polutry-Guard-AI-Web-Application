@@ -29,12 +29,17 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_IMAGE_BYTES
 
 CNN_API_KEY = os.getenv("CNN_API_KEY", "").strip()
 
-# Warm up / preload model once on startup
+# Warm up / preload model once on startup.
+# With gunicorn --preload this runs in the master process before workers fork,
+# so workers inherit the already-loaded weights via copy-on-write (less RAM,
+# no per-worker cold-start 502s).
+_MODEL_LOAD_ERROR: str | None = None
 try:
     load_image_model()
     print("[INFO] ResNet18 model loaded successfully.")
-except Exception as _e:
-    print(f"[WARN] Deferred model loading error: {_e}")
+except Exception as _boot_err:
+    _MODEL_LOAD_ERROR = str(_boot_err)
+    print(f"[ERROR] ResNet18 model failed to load at startup: {_boot_err}")
 
 
 def _authenticate_request():
@@ -62,17 +67,32 @@ def _authenticate_request():
 @app.route("/health", methods=["GET"])
 def health_check():
     """Health status and model readiness probe."""
+    if _MODEL_LOAD_ERROR:
+        return jsonify({
+            "status": "error",
+            "service": "PoultryGuard-CNN-Inference",
+            "model": "ResNet18",
+            "model_loaded": False,
+            "error": _MODEL_LOAD_ERROR,
+        }), 503
+
     try:
         model, idx_map, _ = load_image_model()
         model_ready = model is not None and bool(idx_map)
-    except Exception:
-        model_ready = False
+    except Exception as exc:
+        return jsonify({
+            "status": "degraded",
+            "service": "PoultryGuard-CNN-Inference",
+            "model": "ResNet18",
+            "model_loaded": False,
+            "error": str(exc),
+        }), 503
 
     return jsonify({
         "status": "healthy" if model_ready else "degraded",
         "service": "PoultryGuard-CNN-Inference",
         "model": "ResNet18",
-        "model_loaded": model_ready
+        "model_loaded": model_ready,
     }), (200 if model_ready else 503)
 
 

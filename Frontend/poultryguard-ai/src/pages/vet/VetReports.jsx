@@ -179,7 +179,7 @@ export default function VetReports() {
 
               {diseaseDist.length ? (
                 <div className="h-64 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height={256}>
                     <BarChart data={diseaseDist}>
                       <XAxis dataKey="disease_name" tick={{ fontSize: 11 }} />
                       <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
@@ -205,8 +205,8 @@ export default function VetReports() {
               </p>
 
               {riskDist.length ? (
-                <div className="h-64 w-full flex items-center justify-center">
-                  <ResponsiveContainer width="100%" height="100%">
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height={256}>
                     <PieChart>
                       <Pie
                         data={riskDist}

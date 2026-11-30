@@ -1027,7 +1027,7 @@ function FarmerDashboard() {
 
           <div className="h-72 w-full">
             {chartData.length ? (
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={288}>
                 <LineChart data={chartData}>
                   <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
                   <XAxis dataKey="time" stroke="#64748b" tick={{ fontSize: 12, fill: "#64748b" }} />
@@ -1186,7 +1186,7 @@ function FarmerDashboard() {
 
         <div className="h-60 w-full">
           {riskHistory.length ? (
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height={240}>
               <LineChart data={riskHistory}>
                 <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
                 <XAxis dataKey="time" stroke="#64748b" tick={{ fontSize: 12, fill: "#64748b" }} />

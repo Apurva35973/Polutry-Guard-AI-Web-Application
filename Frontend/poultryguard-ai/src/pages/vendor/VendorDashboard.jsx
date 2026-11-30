@@ -186,7 +186,7 @@ export default function VendorDashboard() {
 
           <div className="h-72 w-full">
             {alerts.length ? (
-              <ResponsiveContainer height="100%" width="100%">
+              <ResponsiveContainer height={288} width="100%">
                 <PieChart>
                   <Pie
                     data={alertStats}
@@ -252,7 +252,7 @@ export default function VendorDashboard() {
 
           <div className="h-72 w-full">
             {outbreakStats.length ? (
-              <ResponsiveContainer height="100%" width="100%">
+              <ResponsiveContainer height={288} width="100%">
                 <BarChart data={outbreakStats}>
                   <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 3" />
                   <XAxis

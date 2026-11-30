@@ -1309,7 +1309,7 @@ export default function FarmerOperations({ page }) {
                   </div>
 
                   <div className="h-64 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height={256}>
                       <LineChart
                         data={[...telemetryHistory].reverse().map((h) => ({
                           time: new Date(h.timestamp).toLocaleTimeString([], {
@@ -1350,7 +1350,7 @@ export default function FarmerOperations({ page }) {
                   </div>
 
                   <div className="h-64 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height={256}>
                       <LineChart
                         data={[...telemetryHistory].reverse().map((h) => ({
                           time: new Date(h.timestamp).toLocaleTimeString([], {
