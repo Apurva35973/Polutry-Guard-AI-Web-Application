@@ -1,7 +1,12 @@
 # ==============================================================================
 # PoultryGuard CNN Inference Microservice — Requirements
 # Location: PoultryGuard-CNN-Service/requirements.txt
+#
+# Use CPU-only wheels to reduce image size from 2.5GB to ~200MB,
+# prevent memory exhaustion (OOM), and ensure fast boot on Render 512MB tier.
 # ==============================================================================
+
+--extra-index-url https://download.pytorch.org/whl/cpu
 
 flask>=3.0.0,<4.0.0
 gunicorn>=21.0.0

@@ -61,6 +61,8 @@ def predict_image_remotely(
         (True, prediction_dict) on success, or (False, error_message) on failure.
     """
     base_url = os.getenv("CNN_INFERENCE_URL", "").strip().rstrip("/")
+    if base_url and not base_url.startswith(("http://", "https://")):
+        base_url = f"https://{base_url}"
     api_key = os.getenv("CNN_API_KEY", "").strip()
 
     # Determine effective timeout: explicit arg > env var > 60 seconds

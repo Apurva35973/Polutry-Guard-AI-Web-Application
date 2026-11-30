@@ -67,8 +67,9 @@ python app.py
 2. Connect your Git repository.
 3. Configure the service settings:
    - **Root Directory**: `PoultryGuard-CNN-Service`
+   - **Environment**: `Python 3`
    - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 2 --timeout 120`
+   - **Start Command**: `gunicorn app:app --config gunicorn.conf.py`
 4. Add Environment Variable:
    - `CNN_API_KEY`: `<generated_secret_token>`
 5. In your main Flask backend settings on Render, set:

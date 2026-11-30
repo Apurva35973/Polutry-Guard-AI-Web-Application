@@ -14,16 +14,16 @@ worker_class = "gthread"
 
 # Timeouts
 # timeout: seconds a worker can be silent before being killed.
-# Set high because model loading (~30-90s on cold start) happens inside
-# the worker process when preload=False.
 timeout = 300
 
-# preload_app: load the Flask app (and the CNN model) in the master process
-# BEFORE forking workers. Benefits:
-#   1. Workers inherit already-loaded weights via copy-on-write → less RAM.
-#   2. Cold-start 502s disappear because Gunicorn does not time out workers
-#      during model loading (the master loads, workers just fork).
-preload_app = True
+# preload_app: MUST BE FALSE when using PyTorch with Gunicorn.
+# PyTorch multithreading runtime (OpenMP/MKL) is NOT fork-safe.
+# If PyTorch initializes in the master process and Gunicorn forks workers,
+# the worker crashes with a segmentation fault on the first inference request,
+# resulting in HTTP 502 Bad Gateway.
+# With CPU-only PyTorch and preload_app=False, the single worker boots cleanly,
+# loads ResNet-18 in ~1.5s in its own process, and handles inference safely.
+preload_app = False
 
 # Logging
 accesslog = "-"   # stdout

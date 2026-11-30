@@ -29,17 +29,16 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_IMAGE_BYTES
 
 CNN_API_KEY = os.getenv("CNN_API_KEY", "").strip()
 
-# Warm up / preload model once on startup.
-# With gunicorn --preload this runs in the master process before workers fork,
-# so workers inherit the already-loaded weights via copy-on-write (less RAM,
-# no per-worker cold-start 502s).
+# Warm up model on worker startup (thread-safe singleton).
+# Since preload_app=False, this runs inside each worker process safely
+# without PyTorch/OpenMP fork-related crashes.
 _MODEL_LOAD_ERROR: str | None = None
 try:
     load_image_model()
     print("[INFO] ResNet18 model loaded successfully.")
 except Exception as _boot_err:
     _MODEL_LOAD_ERROR = str(_boot_err)
-    print(f"[ERROR] ResNet18 model failed to load at startup: {_boot_err}")
+    print(f"[WARN] ResNet18 model initial load deferred or failed: {_boot_err}")
 
 
 def _authenticate_request():
