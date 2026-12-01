@@ -380,8 +380,8 @@ def vaccinations():
     if error: return error
     fid = farmer["farmer_id"]
     if request.method == "GET":
-        rows = executeQuery("""SELECT *, CASE WHEN status='Scheduled' AND scheduled_date=CURDATE() THEN 'Due Today'
-            WHEN status='Scheduled' AND scheduled_date < CURDATE() THEN 'Missed' ELSE status END computed_status
+        rows = executeQuery("""SELECT *, CASE WHEN status='Scheduled' AND scheduled_date=CURRENT_DATE THEN 'Due Today'
+            WHEN status='Scheduled' AND scheduled_date < CURRENT_DATE THEN 'Missed' ELSE status END computed_status
             FROM Vaccinations WHERE farmer_id=%s ORDER BY scheduled_date""", (fid,))
         return createResult(None, rows)
     data = request.get_json(silent=True) or {}
@@ -403,7 +403,7 @@ def update_vaccination(vaccination_id):
     if error: return error
     status = (request.get_json(silent=True) or {}).get("status")
     if status not in {"Scheduled", "Completed", "Missed"}: return createResult("invalid vaccination status", None)
-    result = executeQuery("""UPDATE Vaccinations SET status=%s, completed_date=CASE WHEN %s='Completed' THEN CURDATE() ELSE completed_date END
+    result = executeQuery("""UPDATE Vaccinations SET status=%s, completed_date=CASE WHEN %s='Completed' THEN CURRENT_DATE ELSE completed_date END
         WHERE vaccination_id=%s AND farmer_id=%s""", (status, status, vaccination_id, farmer["farmer_id"]))
     sync_and_outbox("Vaccinations", vaccination_id, "UPDATE")
     return createResult(None, {"updated": bool(result["affectedRows"])})

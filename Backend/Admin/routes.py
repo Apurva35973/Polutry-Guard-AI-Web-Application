@@ -1059,7 +1059,12 @@ def vet_applications():
                   experience_years, hospital_clinic, verification_status, certificate_url,
                   created_at
            FROM Veterinarians
-           ORDER BY FIELD(verification_status, 'Pending', 'Approved', 'Rejected'), created_at DESC""",
+           ORDER BY CASE verification_status
+               WHEN 'Pending' THEN 1
+               WHEN 'Approved' THEN 2
+               WHEN 'Rejected' THEN 3
+               ELSE 4
+           END, created_at DESC""",
         None
     )
     return createResult(None, rows)
