@@ -29,8 +29,12 @@ export default function Register() {
   const handleRegister = async (e) => {
     e.preventDefault();
 
-    if (!name || !email || !password) {
-      return toast.warning("Required fields missing");
+    if (!name.trim() || !email.trim() || !phone.trim() || !password) {
+      return toast.warning("All fields (full name, email, phone number, password) are required");
+    }
+
+    if (password.length < 6) {
+      return toast.warning("Password must be at least 6 characters long");
     }
 
     if (role === "Veterinarian") {

@@ -216,10 +216,61 @@ def login():
     return createResult(None, user)
 
 
-def is_email_registered(email, table_mysql, table_supabase, pk_col):
-    """Checks whether an email is already registered, checking MySQL first with Supabase REST fallback."""
+def _valid_uuid(val):
+    """Return canonical UUID string if valid, otherwise None (avoids PostgreSQL uuid cast errors)."""
+    if not val:
+        return None
     try:
-        res = executeQuery(f"SELECT {pk_col} FROM {table_mysql} WHERE email=%s", (email,))
+        return str(uuid.UUID(str(val).strip()))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _provision_supabase_auth_user(email, password, role, full_name, provided_uid=None):
+    """
+    Create (and auto-confirm) a Supabase Auth user via Admin API, or link & confirm
+    an existing orphaned Supabase Auth account for the same email.
+    Returns (uid_or_None, error_message_or_None).
+    """
+    uid = _valid_uuid(provided_uid) or (str(provided_uid).strip() if provided_uid else None)
+    if uid and password:
+        # Ensure client-registered accounts are confirmed and password-synced
+        supabase_admin_set_password(uid, password)
+        return uid, None
+
+    if not password:
+        return None, None
+
+    ok, res = supabase_admin_create_user(email, password, {"role": role, "full_name": full_name})
+    if ok and isinstance(res, dict) and res.get("id"):
+        return res.get("id"), None
+
+    err_str = str(res or "")
+    # If an unconfirmed or orphaned Auth user already exists with this email (not in our DB table),
+    # link it, confirm email, and update password to match this registration.
+    found, existing_user = supabase_admin_get_user_by_email(email)
+    if found and isinstance(existing_user, dict) and existing_user.get("id"):
+        existing_uid = existing_user["id"]
+        set_ok, set_res = supabase_admin_set_password(existing_uid, password)
+        if set_ok:
+            return existing_uid, None
+        return None, f"Failed to activate existing auth account: {set_res}"
+
+    # Fallback to public signup only if Admin API isn't configured
+    if "SUPABASE_SERVICE_ROLE_KEY" in err_str:
+        s_ok, s_res = supabase_sign_up(email, password, {"role": role, "full_name": full_name})
+        if s_ok and isinstance(s_res, dict):
+            sp_user = s_res.get("user") or s_res
+            return sp_user.get("id"), None
+        return None, str(s_res or "Failed to register authentication account")
+
+    return None, (err_str or "Failed to create authentication account")
+
+
+def is_email_registered(email, table_mysql, table_supabase, pk_col):
+    """Checks whether an email is already registered, checking PostgreSQL directly."""
+    try:
+        res = executeQuery(f"SELECT {pk_col} FROM {table_mysql} WHERE LOWER(email)=LOWER(%s)", (email,))
         if res:
             return True
     except Exception:
@@ -244,35 +295,36 @@ def register_farmer():
 
     data = request.get_json(silent=True) or {}
 
-    required_fields = ["full_name", "email", "phone_number"]
+    required_fields = ["full_name", "email", "phone_number", "password"]
     for field in required_fields:
-        if not data.get(field):
+        if not str(data.get(field) or "").strip():
             return createResult(f"{field} is required", None)
 
     email = str(data["email"]).strip().lower()
+    full_name = str(data["full_name"]).strip()
+    phone_number = str(data["phone_number"]).strip()
+    password = str(data["password"])
+
+    if len(password) < 6:
+        return createResult("Password must be at least 6 characters long", None)
 
     if is_email_registered(email, "Farmers", "farmers", "farmer_id"):
         return createResult("Email already registered", None)
 
-    supabase_user_id = data.get("supabase_user_id")
-    password = data.get("password")
-    pwd_hash = crypto.hash(password) if password else None
+    supabase_user_id, auth_err = _provision_supabase_auth_user(
+        email, password, "Farmer", full_name, data.get("supabase_user_id")
+    )
+    if auth_err:
+        return createResult(auth_err, None)
 
-    # Provision user in Supabase Auth via Admin API (bypasses rate limits and auto-confirms)
-    if not supabase_user_id and password:
-        ok, res = supabase_admin_create_user(email, password, {"role": "Farmer", "full_name": data["full_name"]})
-        if ok and isinstance(res, dict):
-            supabase_user_id = res.get("id")
-        else:
-            ok, res = supabase_sign_up(email, password, {"role": "Farmer", "full_name": data["full_name"]})
-            if ok and isinstance(res, dict):
-                supabase_user = res.get("user") or res
-                supabase_user_id = supabase_user.get("id")
+    auth_uuid = _valid_uuid(supabase_user_id)
+    pwd_hash = crypto.hash(password)
 
     insert_query = """
         INSERT INTO Farmers
         (
             supabase_user_id,
+            auth_user_id,
             full_name,
             email,
             phone_number,
@@ -284,14 +336,15 @@ def register_farmer():
             longitude
         )
         VALUES
-        (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
     """
 
     params = (
         supabase_user_id,
-        data["full_name"],
+        auth_uuid,
+        full_name,
         email,
-        data["phone_number"],
+        phone_number,
         pwd_hash,
         data.get("farm_name"),
         data.get("farm_type"),
@@ -301,31 +354,41 @@ def register_farmer():
     )
 
     farmer_id = None
+    db_error = None
     try:
         db_res = executeQuery(insert_query, params)
         farmer_id = db_res.get("lastrowid") if isinstance(db_res, dict) else None
     except Exception as e:
-        print(f"[WARN] Local MySQL insert skipped or failed ({e})")
+        db_error = str(e)
+        print(f"[ERROR] PostgreSQL insert failed for farmer {email}: {e}")
 
-    # Cloud sync to Supabase PostgreSQL
-    try:
-        from services.sync_service import execute_supabase_rest
-        sync_payload = {
-            "auth_user_id": supabase_user_id,
-            "full_name": data["full_name"],
-            "email": email,
-            "phone_number": data["phone_number"],
-            "farm_name": data.get("farm_name"),
-            "farm_type": data.get("farm_type"),
-            "address": data.get("address"),
-            "latitude": data.get("latitude"),
-            "longitude": data.get("longitude")
-        }
-        if farmer_id:
-            sync_payload["farmer_id"] = farmer_id
-        execute_supabase_rest("POST", "farmers", sync_payload)
-    except Exception as _e:
-        print(f"[WARN] Direct Supabase REST sync failed: {_e}")
+    if not farmer_id:
+        # Fallback via Supabase PostgREST only if primary psycopg2 insert did not return a row
+        try:
+            from services.sync_service import execute_supabase_rest
+            sync_payload = {
+                "auth_user_id": auth_uuid,
+                "supabase_user_id": supabase_user_id,
+                "full_name": full_name,
+                "email": email,
+                "phone_number": phone_number,
+                "password_hash": pwd_hash,
+                "farm_name": data.get("farm_name"),
+                "farm_type": data.get("farm_type"),
+                "address": data.get("address"),
+                "latitude": data.get("latitude"),
+                "longitude": data.get("longitude")
+            }
+            rest_ok, rest_res = execute_supabase_rest("POST", "farmers", sync_payload)
+            if rest_ok and isinstance(rest_res, list) and rest_res:
+                farmer_id = rest_res[0].get("farmer_id")
+            elif not rest_ok:
+                print(f"[ERROR] Fallback Supabase REST insert failed for farmer {email}: {rest_res}")
+        except Exception as _e:
+            print(f"[ERROR] Direct Supabase REST fallback failed for farmer {email}: {_e}")
+
+    if not farmer_id:
+        return createResult(f"Failed to register farmer account in database: {db_error or 'unknown error'}", None), 500
 
     return createResult(None, "Farmer Registered Successfully")
 
@@ -337,12 +400,18 @@ def register_vet():
 
     data = request.form.to_dict() if request.form else (request.get_json(silent=True) or {})
 
-    required_fields = ["full_name", "email", "phone_number"]
+    required_fields = ["full_name", "email", "phone_number", "password"]
     for field in required_fields:
-        if not data.get(field):
+        if not str(data.get(field) or "").strip():
             return createResult(f"{field} is required", None)
 
     email = str(data["email"]).strip().lower()
+    full_name = str(data["full_name"]).strip()
+    phone_number = str(data["phone_number"]).strip()
+    password = str(data["password"])
+
+    if len(password) < 6:
+        return createResult("Password must be at least 6 characters long", None)
 
     # Check certificate upload (Certificate upload is REQUIRED for veterinarian registration)
     cert_file = request.files.get("certificate")
@@ -354,6 +423,9 @@ def register_vet():
             None
         )
 
+    if is_email_registered(email, "Veterinarians", "veterinarians", "vet_id"):
+        return createResult("Email already registered", None)
+
     if cert_file and cert_file.filename:
         filename = secure_filename(cert_file.filename)
         unique_name = f"cert_{uuid.uuid4().hex[:8]}_{filename}"
@@ -363,23 +435,14 @@ def register_vet():
         cert_file.save(save_path)
         cert_url = f"/admin/veterinarians/certificate/{unique_name}"
 
-    if is_email_registered(email, "Veterinarians", "veterinarians", "vet_id"):
-        return createResult("Email already registered", None)
+    supabase_user_id, auth_err = _provision_supabase_auth_user(
+        email, password, "Veterinarian", full_name, data.get("supabase_user_id")
+    )
+    if auth_err:
+        return createResult(auth_err, None)
 
-    supabase_user_id = data.get("supabase_user_id")
-    password = data.get("password")
-    pwd_hash = crypto.hash(password) if password else None
-
-    # Provision user in Supabase Auth via Admin API
-    if not supabase_user_id and password:
-        ok, res = supabase_admin_create_user(email, password, {"role": "Veterinarian", "full_name": data["full_name"]})
-        if ok and isinstance(res, dict):
-            supabase_user_id = res.get("id")
-        else:
-            ok, res = supabase_sign_up(email, password, {"role": "Veterinarian", "full_name": data["full_name"]})
-            if ok and isinstance(res, dict):
-                supabase_user = res.get("user") or res
-                supabase_user_id = supabase_user.get("id")
+    auth_uuid = _valid_uuid(supabase_user_id)
+    pwd_hash = crypto.hash(password)
 
     exp_years = 0
     if data.get("experience_years"):
@@ -392,6 +455,7 @@ def register_vet():
         INSERT INTO Veterinarians
         (
             supabase_user_id,
+            auth_user_id,
             full_name,
             email,
             phone_number,
@@ -404,14 +468,15 @@ def register_vet():
             certificate_url
         )
         VALUES
-        (%s,%s,%s,%s,%s,%s,%s,%s,%s,'Pending',%s)
+        (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'Pending',%s)
     """
 
     params = (
         supabase_user_id,
-        data["full_name"],
+        auth_uuid,
+        full_name,
         email,
-        data["phone_number"],
+        phone_number,
         pwd_hash,
         data.get("specialization") or "Avian Medicine & Poultry Health",
         data.get("license_number") or None,
@@ -421,32 +486,41 @@ def register_vet():
     )
 
     vet_id = None
+    db_error = None
     try:
         db_res = executeQuery(insert_query, params)
         vet_id = db_res.get("lastrowid") if isinstance(db_res, dict) else None
     except Exception as e:
-        print(f"[WARN] Local MySQL insert skipped or failed ({e})")
+        db_error = str(e)
+        print(f"[ERROR] PostgreSQL insert failed for vet {email}: {e}")
 
-    # Cloud sync to Supabase PostgreSQL
-    try:
-        from services.sync_service import execute_supabase_rest
-        sync_payload = {
-            "auth_user_id": supabase_user_id,
-            "full_name": data["full_name"],
-            "email": email,
-            "phone_number": data["phone_number"],
-            "specialization": data.get("specialization") or "Avian Medicine & Poultry Health",
-            "license_number": data.get("license_number"),
-            "experience_years": exp_years,
-            "hospital_clinic": data.get("hospital_clinic"),
-            "verification_status": "Pending",
-            "certificate_url": cert_url
-        }
-        if vet_id:
-            sync_payload["vet_id"] = vet_id
-        execute_supabase_rest("POST", "veterinarians", sync_payload)
-    except Exception as _e:
-        print(f"[WARN] Direct Supabase REST sync failed: {_e}")
+    if not vet_id:
+        try:
+            from services.sync_service import execute_supabase_rest
+            sync_payload = {
+                "auth_user_id": auth_uuid,
+                "supabase_user_id": supabase_user_id,
+                "full_name": full_name,
+                "email": email,
+                "phone_number": phone_number,
+                "password_hash": pwd_hash,
+                "specialization": data.get("specialization") or "Avian Medicine & Poultry Health",
+                "license_number": data.get("license_number"),
+                "experience_years": exp_years,
+                "hospital_clinic": data.get("hospital_clinic"),
+                "verification_status": "Pending",
+                "certificate_url": cert_url
+            }
+            rest_ok, rest_res = execute_supabase_rest("POST", "veterinarians", sync_payload)
+            if rest_ok and isinstance(rest_res, list) and rest_res:
+                vet_id = rest_res[0].get("vet_id")
+            elif not rest_ok:
+                print(f"[ERROR] Fallback Supabase REST insert failed for vet {email}: {rest_res}")
+        except Exception as _e:
+            print(f"[ERROR] Direct Supabase REST fallback failed for vet {email}: {_e}")
+
+    if not vet_id:
+        return createResult(f"Failed to register veterinarian account in database: {db_error or 'unknown error'}", None), 500
 
     return createResult(
         None,
@@ -461,74 +535,90 @@ def register_vendor():
 
     data = request.get_json(silent=True) or {}
 
-    required_fields = ["full_name", "email", "phone_number"]
+    required_fields = ["full_name", "email", "phone_number", "password"]
     for field in required_fields:
-        if not data.get(field):
+        if not str(data.get(field) or "").strip():
             return createResult(f"{field} is required", None)
 
     email = str(data["email"]).strip().lower()
+    full_name = str(data["full_name"]).strip()
+    phone_number = str(data["phone_number"]).strip()
+    password = str(data["password"])
+
+    if len(password) < 6:
+        return createResult("Password must be at least 6 characters long", None)
 
     if is_email_registered(email, "Vendors", "vendors", "vendor_id"):
         return createResult("Email already registered", None)
 
-    supabase_user_id = data.get("supabase_user_id")
-    password = data.get("password")
-    pwd_hash = crypto.hash(password) if password else None
+    supabase_user_id, auth_err = _provision_supabase_auth_user(
+        email, password, "Vendor", full_name, data.get("supabase_user_id")
+    )
+    if auth_err:
+        return createResult(auth_err, None)
 
-    if not supabase_user_id and password:
-        ok, res = supabase_admin_create_user(email, password, {"role": "Vendor", "full_name": data["full_name"]})
-        if ok and isinstance(res, dict):
-            supabase_user_id = res.get("id")
-        else:
-            ok, res = supabase_sign_up(email, password, {"role": "Vendor", "full_name": data["full_name"]})
-            if ok and isinstance(res, dict):
-                supabase_user = res.get("user") or res
-                supabase_user_id = supabase_user.get("id")
+    auth_uuid = _valid_uuid(supabase_user_id)
+    pwd_hash = crypto.hash(password)
 
     insert_query = """
         INSERT INTO Vendors
         (
             supabase_user_id,
+            auth_user_id,
             full_name,
+            vendor_name,
+            owner_name,
             email,
             phone_number,
             password_hash
         )
         VALUES
-        (%s,%s,%s,%s,%s)
+        (%s,%s,%s,%s,%s,%s,%s,%s)
     """
 
     params = (
         supabase_user_id,
-        data["full_name"],
+        auth_uuid,
+        full_name,
+        full_name,
+        full_name,
         email,
-        data["phone_number"],
+        phone_number,
         pwd_hash
     )
 
     vendor_id = None
+    db_error = None
     try:
         db_res = executeQuery(insert_query, params)
         vendor_id = db_res.get("lastrowid") if isinstance(db_res, dict) else None
     except Exception as e:
-        print(f"[WARN] Local MySQL insert skipped or failed ({e})")
+        db_error = str(e)
+        print(f"[ERROR] PostgreSQL insert failed for vendor {email}: {e}")
 
-    # Cloud sync to Supabase PostgreSQL
-    try:
-        from services.sync_service import execute_supabase_rest
-        sync_payload = {
-            "auth_user_id": supabase_user_id,
-            "full_name": data["full_name"],
-            "vendor_name": data["full_name"],
-            "owner_name": data["full_name"],
-            "email": email,
-            "phone_number": data["phone_number"]
-        }
-        if vendor_id:
-            sync_payload["vendor_id"] = vendor_id
-        execute_supabase_rest("POST", "vendors", sync_payload)
-    except Exception as _e:
-        print(f"[WARN] Direct Supabase REST sync failed: {_e}")
+    if not vendor_id:
+        try:
+            from services.sync_service import execute_supabase_rest
+            sync_payload = {
+                "auth_user_id": auth_uuid,
+                "supabase_user_id": supabase_user_id,
+                "full_name": full_name,
+                "vendor_name": full_name,
+                "owner_name": full_name,
+                "email": email,
+                "phone_number": phone_number,
+                "password_hash": pwd_hash
+            }
+            rest_ok, rest_res = execute_supabase_rest("POST", "vendors", sync_payload)
+            if rest_ok and isinstance(rest_res, list) and rest_res:
+                vendor_id = rest_res[0].get("vendor_id")
+            elif not rest_ok:
+                print(f"[ERROR] Fallback Supabase REST insert failed for vendor {email}: {rest_res}")
+        except Exception as _e:
+            print(f"[ERROR] Direct Supabase REST fallback failed for vendor {email}: {_e}")
+
+    if not vendor_id:
+        return createResult(f"Failed to register vendor account in database: {db_error or 'unknown error'}", None), 500
 
     return createResult(None, "Vendor Registered Successfully")
 

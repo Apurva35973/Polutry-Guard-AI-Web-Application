@@ -211,7 +211,7 @@ def supabase_admin_get_user_by_email(email):
     if not SUPABASE_SERVICE_ROLE_KEY or not email:
         return False, None
 
-    url = f"{SUPABASE_URL}/auth/v1/admin/users"
+    url = f"{SUPABASE_URL}/auth/v1/admin/users?per_page=1000"
     headers = {
         "apikey": SUPABASE_SERVICE_ROLE_KEY,
         "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}"
