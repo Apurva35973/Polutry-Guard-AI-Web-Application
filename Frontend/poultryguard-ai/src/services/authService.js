@@ -35,7 +35,7 @@ export const loginUser = async ({ email, password, role }) => {
   };
 
   const response = await axios.post(`${API_URL}/auth/login`, payload, {
-    timeout: 30000,
+    timeout: 45000,
   });
   return response.data;
 };

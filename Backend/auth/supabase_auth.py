@@ -230,9 +230,7 @@ def supabase_admin_get_user_by_email(email):
     except Exception:
         return False, None
 
-def _resolve_from_mysql(supabase_user_id, email=None):
-    """Query MySQL database for user profile and role."""
-    # 1. ADMIN
+def _resolve_admin_mysql(supabase_user_id, email=None):
     if supabase_user_id:
         rows = executeQuery(
             "SELECT admin_id, admin_id as id, full_name, email, phone_number, password_hash, role, supabase_user_id, 'Admin' as role_type FROM Admins WHERE supabase_user_id = %s",
@@ -260,8 +258,10 @@ def _resolve_from_mysql(supabase_user_id, email=None):
                     pass
                 user["supabase_user_id"] = supabase_user_id
             return user, "Admin"
+    return None, None
 
-    # 2. FARMER
+
+def _resolve_farmer_mysql(supabase_user_id, email=None):
     if supabase_user_id:
         rows = executeQuery(
             """SELECT farmer_id, farmer_id as id, full_name, email, phone_number, password_hash, farm_name, farm_type,
@@ -301,8 +301,10 @@ def _resolve_from_mysql(supabase_user_id, email=None):
                     pass
                 user["supabase_user_id"] = supabase_user_id
             return user, "Farmer"
+    return None, None
 
-    # 3. VETERINARIAN
+
+def _resolve_vet_mysql(supabase_user_id, email=None):
     if supabase_user_id:
         rows = executeQuery(
             """SELECT vet_id, vet_id as id, full_name, email, phone_number, password_hash, specialization, license_number,
@@ -342,8 +344,10 @@ def _resolve_from_mysql(supabase_user_id, email=None):
                     pass
                 user["supabase_user_id"] = supabase_user_id
             return user, "Veterinarian"
+    return None, None
 
-    # 4. VENDOR
+
+def _resolve_vendor_mysql(supabase_user_id, email=None):
     if supabase_user_id:
         rows = executeQuery(
             """SELECT vendor_id, vendor_id as id, full_name, email, phone_number, password_hash, business_name, vendor_type,
@@ -373,6 +377,27 @@ def _resolve_from_mysql(supabase_user_id, email=None):
                     pass
                 user["supabase_user_id"] = supabase_user_id
             return user, "Vendor"
+    return None, None
+
+
+def _resolve_from_mysql(supabase_user_id, email=None, preferred_role=None):
+    """Query PostgreSQL database for user profile and role, checking preferred_role first."""
+    resolvers = {
+        "admin": _resolve_admin_mysql,
+        "farmer": _resolve_farmer_mysql,
+        "veterinarian": _resolve_vet_mysql,
+        "vendor": _resolve_vendor_mysql,
+    }
+    order = ["admin", "farmer", "veterinarian", "vendor"]
+    if preferred_role:
+        pref = str(preferred_role).strip().lower()
+        if pref in resolvers:
+            order = [pref] + [r for r in order if r != pref]
+
+    for key in order:
+        user, role = resolvers[key](supabase_user_id, email)
+        if user:
+            return user, role
 
     return None, None
 
@@ -580,18 +605,17 @@ def _resolve_from_supabase_rest(supabase_user_id, email=None):
     return None, None
 
 
-def resolve_user_profile(supabase_user_id, email=None):
+def resolve_user_profile(supabase_user_id, email=None, preferred_role=None):
     """
     Resolves the application profile and role for a user.
-    1. First attempts MySQL database query.
-    2. If MySQL fails, errors out, or returns no match, seamlessly falls back
-       to Supabase PostgreSQL tables and Supabase Auth metadata.
+    1. First attempts PostgreSQL database query (prioritizing preferred_role if supplied).
+    2. If primary query fails or returns no match, falls back to Supabase REST and Auth metadata.
     Returns (user_profile_dict, role_name) or (None, None).
     """
     user = None
     role = None
     try:
-        user, role = _resolve_from_mysql(supabase_user_id, email)
+        user, role = _resolve_from_mysql(supabase_user_id, email, preferred_role=preferred_role)
     except Exception as mysql_err:
         print(f"[WARN] MySQL profile resolution error ({mysql_err}), falling back to Supabase.")
 

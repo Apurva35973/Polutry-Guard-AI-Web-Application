@@ -97,6 +97,8 @@ def login():
 
     supabase_user_id = None
     resolved_email = email
+    user = None
+    actual_role = None
 
     if access_token:
         # Client already authenticated with Supabase Auth
@@ -106,7 +108,7 @@ def login():
         supabase_user_id = user_data_or_err.get("id")
         resolved_email = (user_data_or_err.get("email") or "").strip().lower()
     else:
-        # Authenticate with Supabase Auth or MySQL password hash
+        # Authenticate with Supabase Auth or PostgreSQL password hash
         if not email or not password:
             return createResult("email and password are required", None)
 
@@ -117,8 +119,8 @@ def login():
             supabase_user_id = supabase_user.get("id")
             resolved_email = (supabase_user.get("email") or email).strip().lower()
         else:
-            # Fallback: check profile in MySQL and verify password
-            user, actual_role = resolve_user_profile(None, email)
+            # Fallback: check profile in PostgreSQL (prioritizing selected_role) and verify password
+            user, actual_role = resolve_user_profile(None, email, preferred_role=selected_role)
             if not user:
                 return createResult("Invalid Email or Password", None)
 
@@ -143,7 +145,7 @@ def login():
             if not password_valid:
                 return createResult("Invalid Email or Password", None)
 
-            # Password is valid; ensure password_hash and Supabase user are synced
+            # Password is valid; ensure password_hash and Supabase Auth user are synced
             table_name = "Veterinarians" if actual_role == "Veterinarian" else ("Farmers" if actual_role == "Farmer" else ("Vendors" if actual_role == "Vendor" else "Admins"))
             pk_col = "vet_id" if actual_role == "Veterinarian" else ("farmer_id" if actual_role == "Farmer" else ("vendor_id" if actual_role == "Vendor" else "admin_id"))
 
@@ -152,34 +154,42 @@ def login():
                 try:
                     executeQuery(f"UPDATE {table_name} SET password_hash = %s WHERE {pk_col} = %s", (new_hash, user["id"]))
                 except Exception as _e:
-                    print(f"[WARN] Failed updating password_hash in MySQL: {_e}")
+                    print(f"[WARN] Failed updating password_hash in DB: {_e}")
                 user["password_hash"] = new_hash
 
-            # Provision or sync with Supabase Auth via Admin API
-            sup_ok, sup_res = supabase_admin_create_user(email, password, {"role": actual_role, "full_name": user.get("full_name")})
-            if sup_ok and isinstance(sup_res, dict):
-                supabase_user_id = sup_res.get("id")
+            existing_sup_uid = user.get("supabase_user_id")
+            if existing_sup_uid:
+                supabase_user_id = existing_sup_uid
+                supabase_admin_set_password(supabase_user_id, password)
             else:
-                found, sp_u = supabase_admin_get_user_by_email(email)
-                if found and sp_u:
-                    supabase_user_id = sp_u.get("id")
-                    supabase_admin_set_password(supabase_user_id, password)
+                sup_ok, sup_res = supabase_admin_create_user(email, password, {"role": actual_role, "full_name": user.get("full_name")})
+                if sup_ok and isinstance(sup_res, dict):
+                    supabase_user_id = sup_res.get("id")
+                else:
+                    found, sp_u = supabase_admin_get_user_by_email(email)
+                    if found and sp_u:
+                        supabase_user_id = sp_u.get("id")
+                        supabase_admin_set_password(supabase_user_id, password)
 
-            if supabase_user_id:
-                try:
-                    executeQuery(f"UPDATE {table_name} SET supabase_user_id = %s WHERE {pk_col} = %s", (supabase_user_id, user["id"]))
-                except Exception as _e:
-                    print(f"[WARN] Failed updating supabase_user_id in MySQL: {_e}")
-                user["supabase_user_id"] = supabase_user_id
-
+                if supabase_user_id:
+                    auth_uuid = _valid_uuid(supabase_user_id)
+                    try:
+                        executeQuery(
+                            f"UPDATE {table_name} SET supabase_user_id = %s, auth_user_id = COALESCE(auth_user_id, %s) WHERE {pk_col} = %s",
+                            (supabase_user_id, auth_uuid, user["id"])
+                        )
+                    except Exception as _e:
+                        print(f"[WARN] Failed updating supabase_user_id in DB: {_e}")
+                    user["supabase_user_id"] = supabase_user_id
 
             # Attempt sign-in with Supabase Auth to obtain session token
             sup_ok, sup_res = supabase_sign_in_with_password(email, password)
             if sup_ok and isinstance(sup_res, dict):
                 access_token = sup_res.get("access_token")
 
-    # Resolve MySQL application profile by Supabase Auth UUID or email
-    user, actual_role = resolve_user_profile(supabase_user_id, resolved_email)
+    # Resolve application profile only if not already resolved during password fallback
+    if not user:
+        user, actual_role = resolve_user_profile(supabase_user_id, resolved_email, preferred_role=selected_role)
     if not user:
         return createResult("User profile not found in database", None)
 
